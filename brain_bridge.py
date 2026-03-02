@@ -21,6 +21,8 @@ DEEPSEEK_API_KEY = os.environ.get("DEEPSEEK_API_KEY")
 DEEPSEEK_API_URL = "https://" + "api.deepseek.com/chat/completions"
 LOG_FILE = os.path.abspath(os.path.join(BRAIN_DIR, "nanobot_monster.log"))
 active_sandbox_process = None
+PY_ENV_CACHE = os.path.join(BRAIN_DIR, "core", "py_env_cache.json")
+
 
 # 🌐 工业级网络连接池与重试矩阵 (Enterprise Connection Pool)
 api_session = requests.Session()
@@ -178,11 +180,29 @@ def write_omni_files(files_dict):
 # 💉 智能依赖注射器
 class PythonEnvManager:
     @staticmethod
-    def discover_pythons():
+    def discover_pythons(force_rescan=False):
         pythons = []
-        if sys.executable and os.path.exists(sys.executable): pythons.append(os.path.abspath(sys.executable))
+        # 1. 强制注入基础环境 (sys.executable & venv)
+        if sys.executable and os.path.exists(sys.executable): 
+            pythons.append(os.path.abspath(sys.executable))
         venv_path = os.path.abspath(os.path.join(BRAIN_DIR, "venv", "Scripts", "python.exe"))
-        if os.path.exists(venv_path) and venv_path not in pythons: pythons.append(venv_path)
+        if os.path.exists(venv_path) and venv_path not in pythons: 
+            pythons.append(venv_path)
+
+        # 2. 尝试从缓存加载
+        if not force_rescan and os.path.exists(PY_ENV_CACHE):
+            try:
+                with open(PY_ENV_CACHE, 'r', encoding='utf-8') as f:
+                    cached = json.load(f)
+                    if isinstance(cached, list):
+                        valid_cached = [p for p in cached if os.path.exists(p) and p not in pythons]
+                        pythons.extend(valid_cached)
+                        ui_print(f"🚀 [多维解析] 从缓存加载了 {len(valid_cached)} 个解释器")
+                        return pythons
+            except: pass
+
+        # 3. 执行全量扫描
+        ui_print("🔍 [深度扫描] 正在全盘搜索 Python 环境，请稍候...")
         for cmd in ["where python", "where python3"]:
             try:
                 out = subprocess.check_output(cmd, shell=True, text=True, stderr=subprocess.DEVNULL)
@@ -191,13 +211,25 @@ class PythonEnvManager:
                     if os.path.exists(p) and p.endswith('.exe') and "WindowsApps" not in p and p not in pythons:
                         pythons.append(p)
             except: pass
+        
         common_paths = [r"C:\Python39\python.exe", r"C:\Python310\python.exe", r"C:\Python311\python.exe", r"C:\Python312\python.exe", r"C:\Python313\python.exe"]
         local_app_data = os.environ.get('LOCALAPPDATA', '')
         if local_app_data:
-            common_paths.extend([os.path.join(local_app_data, r"Programs\Python\Python310\python.exe"), os.path.join(local_app_data, r"Programs\Python\Python311\python.exe"), os.path.join(local_app_data, r"Programs\Python\Python312\python.exe"), os.path.join(local_app_data, r"Programs\Python\Python313\python.exe")])
+            py_dirs = [r"Programs\Python\Python310\python.exe", r"Programs\Python\Python311\python.exe", r"Programs\Python\Python312\python.exe", r"Programs\Python\Python313\python.exe"]
+            common_paths.extend([os.path.join(local_app_data, d) for d in py_dirs])
+        
         for p in common_paths:
             if os.path.exists(p) and p not in pythons: pythons.append(p)
+
+        # 4. 持久化缓存
+        try:
+            os.makedirs(os.path.dirname(PY_ENV_CACHE), exist_ok=True)
+            with open(PY_ENV_CACHE, 'w', encoding='utf-8') as f:
+                json.dump(pythons, f, indent=4)
+        except: pass
+        
         return pythons if pythons else [sys.executable]
+
 
 PKG_MAP = {'cv2': 'opencv-python', 'PIL': 'Pillow', 'bs4': 'beautifulsoup4', 'yaml': 'pyyaml', 'tkinterdnd2': 'tkinterdnd2'}
 def auto_inject_dependency(error_text, current_python=sys.executable):
@@ -213,7 +245,8 @@ def auto_inject_dependency(error_text, current_python=sys.executable):
     return False
 
 # 🦖 利维坦主引擎流
-def monster_flow(task, project_dir=".", sandbox_dir=None, max_retries=6):
+def monster_flow(task, project_dir=".", sandbox_dir=None, max_retries=6, **kwargs):
+
     global active_sandbox_process
     init_monitor()
     try:
@@ -225,8 +258,9 @@ def monster_flow(task, project_dir=".", sandbox_dir=None, max_retries=6):
         ui_print(f"🦖 [利维坦引擎] 接手项目区: {os.path.abspath(project_dir)}")
         ui_print(f"📦 [物理隔离] 开辟沙盒区: {sandbox_dir}")
         
-        pythons = PythonEnvManager.discover_pythons()
+        pythons = PythonEnvManager.discover_pythons(force_rescan=kwargs.get('force_rescan', False))
         ui_print(f"🔧 [多维部署] 发现可用 Python 解释器: {len(pythons)} 种")
+
 
         repo_map_path = os.path.join(BRAIN_DIR, "core", "repo_map.py")
         if not os.path.exists(repo_map_path):
@@ -335,7 +369,9 @@ if __name__ == "__main__":
     parser.add_argument('task', nargs='?', default='')
     parser.add_argument('--prompt', type=str, default='')
     parser.add_argument('--files', type=str, default='')
+    parser.add_argument('--rescan', action='store_true', help='强制重新扫描所有 Python 解释器环境')
     args, unknown = parser.parse_known_args()
+
 
     core_task = args.prompt if args.prompt else args.task
     if unknown: core_task += " " + " ".join(unknown)
@@ -354,7 +390,10 @@ if __name__ == "__main__":
     full_task = f"{file_context}【核心任务指令】\n{core_task}" if file_context else core_task
 
     if full_task.strip(): 
-        monster_flow(full_task.strip(), project_dir=os.getcwd())
+        monster_flow(full_task.strip(), project_dir=os.getcwd(), force_rescan=args.rescan)
+    elif args.rescan:
+        PythonEnvManager.discover_pythons(force_rescan=True)
+        print("✅ Python 解释器缓存已刷新。")
     else: 
         print("="*60)
         print("🦖 Leviathan Omni-Forge (Nanobot 物理沙盒隔离版)")
