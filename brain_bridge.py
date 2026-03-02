@@ -356,4 +356,15 @@ if __name__ == "__main__":
     if full_task.strip(): 
         monster_flow(full_task.strip(), project_dir=os.getcwd())
     else: 
-        print("用法: python brain_bridge.py '<任务描述>'")
+        print("="*60)
+        print("🦖 Leviathan Omni-Forge (Nanobot 物理沙盒隔离版)")
+        print("="*60)
+        print(f"用法: python {os.path.basename(__file__)} \"<你的需求指令>\"")
+        print("如果需要附加文件上下文，可以配合使用 --files 参数。")
+        print("\n⚠️ 【Windows 命令提示符警告】")
+        print("如果你在使用原生的 cmd.exe 或 PowerShell：")
+        print("1. 请务必使用 **双引号** `\"\"` 包裹你的任务描述文本，而不能是单引号。")
+        print("2. 文本中绝对不要包含系统级重定向符号（如 `<` 和 `>`），否则会触发 ")
+        print("   \"The system cannot find the file specified.\"。若必须包含，请使用 `^<` 转义，")
+        print("   或者直接去掉那些不必要的尖括号修饰。")
+        print("="*60)
