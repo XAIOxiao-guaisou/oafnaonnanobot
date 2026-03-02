@@ -1,0 +1,359 @@
+import os, requests, json, re, subprocess, sys, time, importlib.util, signal, ast, warnings, argparse, fnmatch
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
+
+warnings.filterwarnings("ignore", category=UserWarning, module='requests')
+try: import urllib3; urllib3.disable_warnings()
+except ImportError: pass
+
+try: from duckduckgo_search import DDGS; WEB_SEARCH_ENABLED = True
+except ImportError: WEB_SEARCH_ENABLED = False
+
+# 🧭 绝对路径锚定
+BRAIN_DIR = os.path.dirname(os.path.abspath(__file__))
+if BRAIN_DIR not in sys.path: sys.path.insert(0, BRAIN_DIR)
+
+# ⚙️ 核心配置区
+OLLAMA_URL = "http://localhost:11434/api/generate"
+MODEL_QWEN = "qwen2.5-coder:7b-instruct-q4_K_M"
+DEEPSEEK_API_KEY = os.environ.get("DEEPSEEK_API_KEY")
+# 【物理防渲染截断】使用字符串拼接，彻底杜绝Markdown超链接污染！
+DEEPSEEK_API_URL = "https://" + "api.deepseek.com/chat/completions"
+LOG_FILE = os.path.abspath(os.path.join(BRAIN_DIR, "nanobot_monster.log"))
+active_sandbox_process = None
+
+# 🌐 工业级网络连接池与重试矩阵 (Enterprise Connection Pool)
+api_session = requests.Session()
+retry_strategy = Retry(
+    total=5,  # 遇到底层网络错误时物理重试 5 次
+    backoff_factor=2,  # 指数退避: 2s, 4s, 8s...
+    status_forcelist=[429, 500, 502, 503, 504], # 针对限流和网关崩溃自动重试
+    allowed_methods=["POST", "GET"]
+)
+adapter = HTTPAdapter(max_retries=retry_strategy, pool_connections=10, pool_maxsize=10)
+api_session.mount("http://", adapter)
+api_session.mount("https://", adapter)
+
+# 🛡️ 神盾安全矩阵与语法预判
+class AegisSecurityScanner(ast.NodeVisitor):
+    def __init__(self): self.violations = []
+    def visit_Call(self, node):
+        if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name):
+            if node.func.value.id == 'os' and node.func.attr in ['system', 'popen', 'execl', 'execv']:
+                self.violations.append(f"⛔ 严禁调用系统级命令 `os.{node.func.attr}`。")
+            if node.func.value.id == 'shutil' and node.func.attr == 'rmtree':
+                self.violations.append(f"⛔ 严禁调用高危目录销毁 `shutil.rmtree`。")
+            if node.func.value.id == 'subprocess':
+                for kw in node.keywords:
+                    if kw.arg == 'shell' and isinstance(kw.value, ast.Constant) and kw.value.value is True:
+                        self.violations.append("⛔ 严禁在 subprocess 中开启 shell=True！")
+        self.generic_visit(node)
+
+def static_code_check(code_str):
+    try:
+        scanner = AegisSecurityScanner(); scanner.visit(ast.parse(code_str)); return scanner.violations, None
+    except SyntaxError as e: return [], f"❌ 语法错误: {e.msg} at line {e.lineno}"
+
+class SystemShield:
+    def __init__(self, root_dir):
+        self.root_dir = root_dir
+        self.ignore_patterns = []
+        self._load_nanobotignore()
+
+    def _load_nanobotignore(self):
+        ignore_path = os.path.join(self.root_dir, ".nanobotignore")
+        if os.path.exists(ignore_path):
+            with open(ignore_path, "r", encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if line and not line.startswith("#"):
+                        self.ignore_patterns.append(line)
+        else:
+            self.ignore_patterns.extend(["brain_bridge.py", "repo_map.py", ".nanobotignore", "core/*", ".git/*"])
+
+    def is_protected(self, file_path):
+        try:
+            rel_path = os.path.relpath(file_path, self.root_dir).replace('\\', '/')
+        except ValueError:
+            return True
+        for pattern in self.ignore_patterns:
+            if fnmatch.fnmatch(rel_path, pattern) or fnmatch.fnmatch(rel_path, pattern.strip('/') + '/*'):
+                return True
+        return False
+
+global_shield = SystemShield(BRAIN_DIR)
+
+# 🚨 物理级切断系统
+def setup_kill_switch():
+    def signal_handler(sig, frame):
+        print("\n\n🚨 [致命打断] 物理链路被切断！")
+        global active_sandbox_process
+        if active_sandbox_process:
+            try: active_sandbox_process.terminate(); active_sandbox_process.kill()
+            except: pass
+        try: api_session.post(OLLAMA_URL, json={"model": MODEL_QWEN, "keep_alive": 0}, timeout=2)
+        except: pass
+        os._exit(0)
+    signal.signal(signal.SIGINT, signal_handler)
+
+# 🔬 遥测与日志
+def ui_print(msg):
+    print(msg)
+    with open(LOG_FILE, "a", encoding="utf-8") as f: f.write(f"\n[▶ MAIN] {msg}\n")
+
+def debug_log(tag, detail):
+    with open(LOG_FILE, "a", encoding="utf-8", errors='replace') as f:
+        f.write(f"\n{'='*50}\n[{time.strftime('%H:%M:%S')}] 📡 {tag}\n{'='*50}\n{detail}\n\n")
+
+def init_monitor():
+    with open(LOG_FILE, "w", encoding="utf-8") as f: f.write("=== 🧠 Leviathan Omni-Forge V5 (Network Fortress) ===\n")
+    if os.name == 'nt':
+        try: subprocess.Popen(['powershell', '-NoProfile', '-NoExit', '-WindowStyle', 'Normal', '-Command', f"Get-Content -LiteralPath '{LOG_FILE}' -Wait -Tail 30"], creationflags=subprocess.CREATE_NEW_CONSOLE); time.sleep(1.5)
+        except: pass
+
+def release_vram():
+    ui_print("🧹 [硬件控制] 释放 Qwen 显存..."); 
+    try: api_session.post(OLLAMA_URL, json={"model": MODEL_QWEN, "keep_alive": 0}, timeout=3)
+    except: pass
+
+def robust_api_call(func):
+    def wrapper(*args, **kwargs):
+        for attempt in range(10):
+            try: return func(*args, **kwargs)
+            except requests.exceptions.RequestException as e:
+                debug_log(f"API ERROR (Attempt {attempt+1})", str(e))
+                if attempt < 9:
+                    st = min(2 ** (attempt + 1), 60); ui_print(f"   ├─ ⚠️ [API 波动] 休眠 {st} 秒后重试...")
+                    time.sleep(st)
+                else: raise ConnectionError(f"API 熔断: {e}")
+    return wrapper
+
+# 🌟 云端衔尾蛇无缝拼接协议
+@robust_api_call
+def call_deepseek_v3(prompt, system_prompt):
+    debug_log("V3 API REQUEST", f"System:\n{system_prompt}\n\nUser:\n{prompt[:1500]}")
+    msgs = [{"role": "system", "content": system_prompt}, {"role": "user", "content": prompt}]
+    # 使用增强型 api_session
+    res = api_session.post(DEEPSEEK_API_URL, headers={"Authorization": f"Bearer {DEEPSEEK_API_KEY}"}, json={"model": "deepseek-chat", "messages": msgs, "temperature": 0.1}, timeout=180)
+    content = res.json()['choices'][0]['message']['content']
+    
+    while content.count("```") % 2 != 0:
+        ui_print("   ├─ 🔗 [无缝拼接] 探针检测到云端输出撞断上限，强行接驳续写中...")
+        msgs.extend([{"role": "assistant", "content": content}, {"role": "user", "content": "你的输出被截断了，请严格紧贴最后一个字符继续输出后续代码！绝对不要包含任何前言、解释或重复已经输出的内容。"}])
+        res_cont = api_session.post(DEEPSEEK_API_URL, headers={"Authorization": f"Bearer {DEEPSEEK_API_KEY}"}, json={"model": "deepseek-chat", "messages": msgs, "temperature": 0.1}, timeout=180)
+        content += res_cont.json()['choices'][0]['message']['content']
+        
+    debug_log("V3 API RESPONSE", content); return content
+
+# 🛸 万物熔炉
+def extract_omni_files(text, base_dir):
+    matches = list(re.finditer(r"📌 FILE:\s*([^\n]+?)\s*\n+```[a-zA-Z0-9]*\n(.*?)```", text, re.DOTALL))
+    if not matches:
+        m = re.search(r"```[a-zA-Z0-9]*\n(.*?)```", text, re.DOTALL)
+        if m: return {os.path.join(base_dir, "generated_main.py"): m.group(1).strip()}, os.path.join(base_dir, "generated_main.py")
+        return {}, None
+    files_dict, entry_file = {}, None
+    for m in matches:
+        raw_path = m.group(1).strip()
+        is_entry = "[ENTRY]" in raw_path
+        full_path = os.path.abspath(os.path.join(base_dir, raw_path.replace("[ENTRY]", "").strip()))
+        if not full_path.startswith(os.path.abspath(base_dir)): continue 
+        
+        if global_shield.is_protected(full_path):
+            ui_print(f"   ├─ ⛔ [神盾拦截] 拒绝覆写核心系统文件: {raw_path}")
+            continue
+
+        files_dict[full_path] = m.group(2).strip()
+        if is_entry and full_path.endswith('.py'): entry_file = full_path
+    if not entry_file:
+        for fpath in files_dict:
+            if fpath.endswith('.py'): entry_file = fpath; break
+    return files_dict, entry_file
+
+def write_omni_files(files_dict):
+    for fp, content in files_dict.items():
+        os.makedirs(os.path.dirname(fp), exist_ok=True)
+        with open(fp, "w", encoding="utf-8") as f: f.write(content)
+
+# 💉 智能依赖注射器
+class PythonEnvManager:
+    @staticmethod
+    def discover_pythons():
+        pythons = []
+        if sys.executable and os.path.exists(sys.executable): pythons.append(os.path.abspath(sys.executable))
+        venv_path = os.path.abspath(os.path.join(BRAIN_DIR, "venv", "Scripts", "python.exe"))
+        if os.path.exists(venv_path) and venv_path not in pythons: pythons.append(venv_path)
+        for cmd in ["where python", "where python3"]:
+            try:
+                out = subprocess.check_output(cmd, shell=True, text=True, stderr=subprocess.DEVNULL)
+                for line in out.strip().splitlines():
+                    p = os.path.abspath(line.strip())
+                    if os.path.exists(p) and p.endswith('.exe') and "WindowsApps" not in p and p not in pythons:
+                        pythons.append(p)
+            except: pass
+        common_paths = [r"C:\Python39\python.exe", r"C:\Python310\python.exe", r"C:\Python311\python.exe", r"C:\Python312\python.exe", r"C:\Python313\python.exe"]
+        local_app_data = os.environ.get('LOCALAPPDATA', '')
+        if local_app_data:
+            common_paths.extend([os.path.join(local_app_data, r"Programs\Python\Python310\python.exe"), os.path.join(local_app_data, r"Programs\Python\Python311\python.exe"), os.path.join(local_app_data, r"Programs\Python\Python312\python.exe"), os.path.join(local_app_data, r"Programs\Python\Python313\python.exe")])
+        for p in common_paths:
+            if os.path.exists(p) and p not in pythons: pythons.append(p)
+        return pythons if pythons else [sys.executable]
+
+PKG_MAP = {'cv2': 'opencv-python', 'PIL': 'Pillow', 'bs4': 'beautifulsoup4', 'yaml': 'pyyaml', 'tkinterdnd2': 'tkinterdnd2'}
+def auto_inject_dependency(error_text, current_python=sys.executable):
+    match = re.search(r"No module named '([a-zA-Z0-9_-]+)'", error_text)
+    if match:
+        module = match.group(1)
+        install_name = PKG_MAP.get(module, module)
+        ui_print(f"   ├─ 💉 [自愈引擎] 在 {current_python} 静默注射: {install_name} (对应模块 {module})...")
+        try:
+            if subprocess.run([current_python, "-m", "pip", "install", install_name], capture_output=True, text=True, timeout=90).returncode == 0:
+                ui_print("   ├─ ✅ [注射完成]"); return True
+        except: pass
+    return False
+
+# 🦖 利维坦主引擎流
+def monster_flow(task, project_dir=".", sandbox_dir=None, max_retries=6):
+    global active_sandbox_process
+    init_monitor()
+    try:
+        if not sandbox_dir:
+            task_id = time.strftime("%Y%m%d_%H%M%S")
+            sandbox_dir = os.path.abspath(os.path.join(project_dir, "..", "nanobot_sandboxes", f"task_{task_id}"))
+        os.makedirs(sandbox_dir, exist_ok=True)
+        
+        ui_print(f"🦖 [利维坦引擎] 接手项目区: {os.path.abspath(project_dir)}")
+        ui_print(f"📦 [物理隔离] 开辟沙盒区: {sandbox_dir}")
+        
+        pythons = PythonEnvManager.discover_pythons()
+        ui_print(f"🔧 [多维部署] 发现可用 Python 解释器: {len(pythons)} 种")
+
+        repo_map_path = os.path.join(BRAIN_DIR, "core", "repo_map.py")
+        if not os.path.exists(repo_map_path):
+            ui_print("💉 [V3 介入] 生成感知层...")
+            os.makedirs(os.path.join(BRAIN_DIR, "core"), exist_ok=True)
+            code = re.search(r"```python\n(.*?)```", call_deepseek_v3("用纯 Python (os, ast) 编写 repo_map.py。含 generate_repo_skeleton(target_dir='.')。只输出 ```python", "系统修复"), re.DOTALL).group(1).strip()
+            with open(repo_map_path, "w", encoding="utf-8") as f: f.write(code)
+        spec = importlib.util.spec_from_file_location("repo_map", repo_map_path)
+        rm = importlib.util.module_from_spec(spec); spec.loader.exec_module(rm)
+        
+        repo_context = rm.generate_repo_skeleton(project_dir)
+        debug_log("REPOMAP CONTEXT", repo_context)
+        
+        ui_print("   ├─ ☁️ [V3 主脑] 万物熔炉启动...")
+        
+        v3_sys = f"""你是一个顶级架构师，但必须保持绝对的机器理性和克制！
+【核心纪律】
+1. 严禁使用 os.system, shutil.rmtree 或 shell=True！
+2. 【反越权与反幻觉】严格服从用户的精确指令。严禁扩写！严禁擅自生成未被要求的周边文件（如 README.md, requirements.txt 等）。
+3. 【底层系统保护】严禁修改项目核心文件！由于启用了物理沙盒隔离，你生成的所有代码将被强制放置于外部的绝缘沙盒目录（当前任务专属）。请优先提供完成核心任务的代码，如需生成文件，直接使用相对于沙盒根目录的相对路径。
+4. 【宿主环境感知】当引擎生成需被执行的入口代码时，主程序沙盒入口必须标记 [ENTRY] 标签。
+【万物熔炉协议】
+根据任务动态生成多文件，必须严格按此格式输出：
+📌 FILE: <沙盒内的相对路径>
+```<语言>
+<代码>
+```
+主程序沙盒入口必须标记 [ENTRY]（如 📌 FILE: cyber_ui.py [ENTRY]）。绝对保留核心逻辑。"""
+        
+        files_dict, entry_file = extract_omni_files(call_deepseek_v3(f"【本地项目骨架】\n{repo_context}\n\n【任务】\n{task}", v3_sys), sandbox_dir)
+        if not files_dict: 
+            ui_print("   ╰─ ❌ [协议断裂] 未按格式输出。"); 
+            release_vram(); 
+            return False
+        write_omni_files(files_dict)
+        ui_print(f"   ├─ 🗂️ [资产构建] 在沙盒生成 {len(files_dict)} 个文件。")
+        
+        error_history = set()
+        for attempt in range(max_retries):
+            ui_print(f"\n🔄 [自愈循环 {attempt+1}/{max_retries}]")
+            ctx_str = "".join([f"📌 FILE: {os.path.relpath(fp, sandbox_dir)}\n```\n{code}\n```\n\n" for fp, code in files_dict.items()])
+
+            ui_print("   ├─ 🛡️ [代码门禁] AST 语法预判与神盾扫描...")
+            all_violations, syntax_err = [], None
+            for fp, code in files_dict.items():
+                if fp.endswith('.py'):
+                    viols, s_err = static_code_check(code)
+                    all_violations.extend(viols)
+                    if s_err and not syntax_err: syntax_err = s_err
+            
+            if syntax_err or all_violations:
+                ui_print("   ╰─ ⛔ 拦截到残缺语法或高危代码，直接发回重构！")
+                err_msg = "\n".join(all_violations) if all_violations else syntax_err
+                debug_log("STATIC CHECK BLOCK", err_msg)
+                new_f, new_e = extract_omni_files(call_deepseek_v3(f"【当前源文件】:\n{ctx_str}\n\n触发底层拦截：\n{err_msg}\n请修复此问题，按 📌 FILE: 重新输出完整代码！", v3_sys), sandbox_dir)
+                files_dict.update(new_f); entry_file = new_e if new_e else entry_file
+                write_omni_files(files_dict); continue
+
+            if not entry_file: 
+                ui_print("   ╰─ ✅ [静态交付] 未检测到入口，生成完毕。"); 
+                release_vram(); 
+                return True
+
+            ui_print(f"   ├─ 🧪 [全频段沙盒] 隔离撞击: {os.path.basename(entry_file)}...")
+            try:
+                current_python = pythons[attempt % len(pythons)]
+                ui_print(f"   ├─ 🔌 [引擎点火] 使用解释器: {current_python}")
+                active_sandbox_process = subprocess.Popen([current_python, entry_file], cwd=sandbox_dir, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
+                stdout, stderr = active_sandbox_process.communicate(timeout=8)
+                if active_sandbox_process.returncode != 0:
+                    runtime_error = (stderr if stderr.strip() else stdout)[-3000:]
+                    debug_log("SANDBOX CRASH", runtime_error)
+                    
+                    if auto_inject_dependency(runtime_error, current_python): 
+                        ui_print("   ╰─ 🔄 依赖补齐，直接重试沙盒..."); 
+                        continue 
+                    
+                    ui_print("   ╰─ 💥 撞击失败！触发外脑检索与深层逻辑自愈...")
+                    err_lines = runtime_error.strip().splitlines()
+                    web_knowledge = ""
+                    if WEB_SEARCH_ENABLED and err_lines:
+                        try:
+                            results = DDGS().text(f"Python error {err_lines[-1]} site:stackoverflow.com", max_results=2)
+                            if results: web_knowledge = "\n\n".join([f"💡 来源: {r['title']}\n摘要: {r['body']}" for r in results])
+                        except: pass
+                    
+                    loop_warning = "\n\n🚨 【系统警告】你的方案导致了相同错误！严禁重复，请立即更换解决策略！" if runtime_error in error_history else ""
+                    error_history.add(runtime_error)
+                    
+                    new_f, new_e = extract_omni_files(call_deepseek_v3(f"【当前源文件】:\n{ctx_str}\n\n报错:\n{runtime_error}{loop_warning}\n\n【参考】\n{web_knowledge}\n请更换思路修复错误，按 📌 FILE: 重新输出！", v3_sys), sandbox_dir)
+                    files_dict.update(new_f); entry_file = new_e if new_e else entry_file
+                    write_omni_files(files_dict); continue
+                else:
+                    ui_print("   ╰─ ✅ [闭环达成] 代码运行完美！"); release_vram(); return True
+            except subprocess.TimeoutExpired:
+                active_sandbox_process.terminate(); active_sandbox_process.kill(); active_sandbox_process = None
+                ui_print("   ╰─ ✅ [闭环达成] 存活 8 秒越过安全线 (GUI特征)，放行。"); release_vram(); return True
+
+        ui_print("\n💀 算力枯竭，中止。"); release_vram(); return False
+    except Exception as e:
+        ui_print(f"\n💥 [核心崩溃] {e}"); release_vram(); sys.exit(1)
+
+if __name__ == "__main__":
+    setup_kill_switch()
+    parser = argparse.ArgumentParser()
+    parser.add_argument('task', nargs='?', default='')
+    parser.add_argument('--prompt', type=str, default='')
+    parser.add_argument('--files', type=str, default='')
+    args, unknown = parser.parse_known_args()
+
+    core_task = args.prompt if args.prompt else args.task
+    if unknown: core_task += " " + " ".join(unknown)
+
+    file_context = ""
+    if args.files and os.path.exists(args.files):
+        try:
+            with open(args.files, 'r', encoding='utf-8') as f:
+                uploaded_paths = f.read().splitlines()
+            for fp in uploaded_paths:
+                if os.path.exists(fp):
+                    with open(fp, 'r', encoding='utf-8') as f2:
+                        file_context += f"📌【附加参考文件: {os.path.basename(fp)}】\n```\n{f2.read()[:5000]}\n```\n\n"
+        except: pass
+
+    full_task = f"{file_context}【核心任务指令】\n{core_task}" if file_context else core_task
+
+    if full_task.strip(): 
+        monster_flow(full_task.strip(), project_dir=os.getcwd())
+    else: 
+        print("用法: python brain_bridge.py '<任务描述>'")

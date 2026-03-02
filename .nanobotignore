@@ -1,0 +1,24 @@
+# 核心系统层 (绝对禁区)
+brain_bridge.py
+repo_map.py
+logic_gate.py
+search_tool.py
+test_map.py
+install_deps.py
+install_dependencies.py
+
+# 系统级核心模块目录
+core/
+system/
+nanobot_system/
+.git/
+.vscode/
+__pycache__/
+
+# 安全清单 (自己本身)
+.nanobotignore
+.gitignore
+
+# 其他重要引擎组件
+*.bat
+*.sh
