@@ -343,9 +343,10 @@ class PythonEnvManager:
                             PythonEnvManager._save_cache(pythons)
                             ui_print(f"✨ [增量更新] 发现并记录了新版本 Python，当前共 {len(pythons)} 个")
                         else:
-                            ui_print(f"🚀 [多维解析] 从缓存加载了 {len(valid_cached)} 个解释器")
+                            ui_print(f"🚀 [多维解析] 从缓存加载了 {len(pythons)} 个解释器")
                         return pythons
-            except: pass
+            except Exception as e:
+                debug_log("CACHE ERROR", str(e))
 
         # 3. 执行全量扫描
         ui_print("🔍 [深度扫描] 正在全盘搜索 Python 环境，请稍候...")
