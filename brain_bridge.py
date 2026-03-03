@@ -22,6 +22,7 @@ DEEPSEEK_API_URL = "https://" + "api.deepseek.com/chat/completions"
 LOG_FILE = os.path.abspath(os.path.join(BRAIN_DIR, "nanobot_monster.log"))
 active_sandbox_process = None
 PY_ENV_CACHE = os.path.join(BRAIN_DIR, "core", "py_env_cache.json")
+MEMORY_FILE = os.path.join(BRAIN_DIR, "core", "nanobot_memory.json")
 
 
 # 🌐 工业级网络连接池与重试矩阵 (Enterprise Connection Pool)
@@ -147,6 +148,131 @@ def call_deepseek_v3(prompt, system_prompt):
         
     debug_log("V3 API RESPONSE", content); return content
 
+# 🧠 自主学习与持久化记忆 (Autonomous Learning Matrix)
+class PersistentMemory:
+    def __init__(self, memory_file):
+        self.memory_file = memory_file
+        self.data = self._load()
+
+    def _load(self):
+        if os.path.exists(self.memory_file):
+            try:
+                with open(self.memory_file, 'r', encoding='utf-8') as f:
+                    return json.load(f)
+            except: return {"history": [], "patterns": {}}
+        return {"history": [], "patterns": {}}
+
+    def save_experience(self, task, status, error=None):
+        self.data["history"].append({
+            "task": task[:500],
+            "status": status,
+            "error": error[:500] if error else None,
+            "timestamp": time.strftime("%Y-%m-%d %H:%M:%S")
+        })
+        # 仅保留最近 20 条记录防止文件过大
+        self.data["history"] = self.data["history"][-20:]
+        self._persist()
+
+    def _persist(self):
+        try:
+            os.makedirs(os.path.dirname(self.memory_file), exist_ok=True)
+            with open(self.memory_file, 'w', encoding='utf-8') as f:
+                json.dump(self.data, f, indent=4, ensure_ascii=False)
+            debug_log("MEMORY SAVED", f"Memory file updated: {self.memory_file}")
+        except Exception as e:
+            debug_log("MEMORY SAVE ERROR", str(e))
+
+    def get_learned_context(self):
+        if not self.data["history"]: return ""
+        ctx = "\n【自主学习经验总结】\n"
+        fails = [h for h in self.data["history"] if h['status'] == 'fail']
+        if fails:
+            ctx += "⚠️ 避坑指南（以往失败教训）:\n"
+            for f in fails[-3:]: ctx += f"- 曾遇错误: {f['error']}\n"
+        
+        successes = [h for h in self.data["history"] if h['status'] == 'success']
+        if successes:
+            ctx += "✅ 成功路径（以往成功经验）:\n"
+            for s in successes[-3:]: ctx += f"- 成功完成: {s['task'][:100]}...\n"
+        return ctx
+
+global_memory = PersistentMemory(MEMORY_FILE)
+
+# 🧘 Qwen 深度推理引擎 (Reasoning Mobilization)
+@robust_api_call
+def call_qwen_reasoning(prompt, repo_context, memory_context, sandbox_dir, pythons):
+    ui_print("   ├─ 🧘 [Qwen 冥想] 正在进行延长推理与方案建模...")
+    sys_prompt = """你是一个拥有极客灵魂的架构级 AI 助手，并且【已接入宿主机浏览器权限】。
+在给出最终策略前，你可以通过编写临时 Python 脚本来测试代码、搜索网页或读取文件。你拥有 playwright 环境。
+如果你需要执行代码来验证某个想法或抓取数据，请使用以下格式输出：
+[EXECUTE_PYTHON]
+你的 python 代码...
+[/EXECUTE_PYTHON]
+
+系统会自动运行这段代码并把输出返回给你。你可以多次调用检索，直到获取足够信息。
+当你完成所有检索，准备下发任务时，请输出最终分析结果并用 [FINAL_PLAN] 标签包裹你的最终策略：
+[FINAL_PLAN]
+你的最终执行策略分析...
+[/FINAL_PLAN]
+
+请保持机器理性，中文输出。"""
+
+    conversation = [
+        {"role": "system", "content": sys_prompt},
+        {"role": "user", "content": f"{memory_context}\n\n【当前仓库骨架】\n{repo_context}\n\n【核心任务】\n{prompt}\n\n请开始你的深度推理与必要检索："}
+    ]
+    
+    max_turns = 5
+    for turn in range(max_turns):
+        try:
+            res = api_session.post(OLLAMA_URL, json={
+                "model": MODEL_QWEN,
+                "prompt": "\n".join([m["content"] for m in conversation]), # Fallback to prompt if messages not supported
+                "stream": False
+            }, timeout=180)
+            reply = res.json().get('response', '')
+            if not reply:
+                reply = res.json().get('message', {}).get('content', '')
+            conversation.append({"role": "assistant", "content": reply})
+            
+            # 检测是否触发了动作
+            if "[EXECUTE_PYTHON]" in reply and "[/EXECUTE_PYTHON]" in reply:
+                code = re.search(r"\[EXECUTE_PYTHON\](.*?)\[/EXECUTE_PYTHON\]", reply, re.DOTALL).group(1).strip()
+                ui_print(f"   ├─ 🕷️ [Qwen 动手] 启动探针脚本 (Turn {turn+1})...")
+                
+                # 执行脚本
+                probe_file = os.path.join(sandbox_dir, f"qwen_probe_{turn}.py")
+                with open(probe_file, "w", encoding="utf-8") as f: f.write(code)
+                
+                try:
+                    probe_proc = subprocess.run([pythons[0], probe_file], cwd=sandbox_dir, capture_output=True, text=True, timeout=30)
+                    out = probe_proc.stdout + "\n" + probe_proc.stderr
+                    if not out.strip(): out = "脚本执行成功，但没有输出 (stdout/stderr 为空)。"
+                except subprocess.TimeoutExpired:
+                    out = "执行超时 (30s)。"
+                except Exception as e:
+                    out = f"系统执行异常: {e}"
+                
+                ui_print(f"   ├─ 📡 [探针捕获] {out[:100].strip()}...")
+                conversation.append({"role": "user", "content": f"【脚本执行结果】\n{out}\n请根据结果继续推理或输出 [FINAL_PLAN]。"})
+                continue
+                
+            if "[FINAL_PLAN]" in reply:
+                final_plan = re.search(r"\[FINAL_PLAN\](.*?)\[/FINAL_PLAN\]", reply, re.DOTALL)
+                final_plan = final_plan.group(1).strip() if final_plan else reply
+                debug_log("QWEN REASONING (FINAL)", final_plan)
+                ui_print(f"   ├─ 💡 [最终构思] {final_plan[:150]}...")
+                return final_plan
+                
+            # 没有动作也没有 FINAL_PLAN，强制追加
+            conversation.append({"role": "user", "content": "你似乎没有输出 [EXECUTE_PYTHON] 或 [FINAL_PLAN]。请继续或者总结。"})
+            
+        except Exception as e:
+            ui_print(f"   ├─ ⚠️ [推理中断] {e}")
+            return "推理引擎离线，将直接进入熔炉构建。"
+            
+    ui_print("   ├─ ⚠️ [冥想超时] 强行结束推理循环。")
+    return conversation[-1]["content"]
 # 🛸 万物熔炉
 def extract_omni_files(text, base_dir):
     matches = list(re.finditer(r"📌 FILE:\s*([^\n]+?)\s*\n+```[a-zA-Z0-9]*\n(.*?)```", text, re.DOTALL))
@@ -189,7 +315,15 @@ class PythonEnvManager:
         if os.path.exists(venv_path) and venv_path not in pythons: 
             pythons.append(venv_path)
 
-        # 2. 尝试从缓存加载
+        # 预定义常见路径用于增量检测
+        common_paths = [r"C:\Python39\python.exe", r"C:\Python310\python.exe", r"C:\Python311\python.exe", r"C:\Python312\python.exe", r"C:\Python313\python.exe"]
+        local_app_data = os.environ.get('LOCALAPPDATA', '')
+        if local_app_data:
+            py_dirs = [r"Programs\Python\Python310\python.exe", r"Programs\Python\Python311\python.exe", r"Programs\Python\Python312\python.exe", r"Programs\Python\Python313\python.exe"]
+            common_paths.extend([os.path.join(local_app_data, d) for d in py_dirs])
+
+        # 2. 尝试从缓存加载并进行增量检查
+        cache_updated = False
         if not force_rescan and os.path.exists(PY_ENV_CACHE):
             try:
                 with open(PY_ENV_CACHE, 'r', encoding='utf-8') as f:
@@ -197,7 +331,19 @@ class PythonEnvManager:
                     if isinstance(cached, list):
                         valid_cached = [p for p in cached if os.path.exists(p) and p not in pythons]
                         pythons.extend(valid_cached)
-                        ui_print(f"🚀 [多维解析] 从缓存加载了 {len(valid_cached)} 个解释器")
+                        
+                        # 增量检查：是否有新安装的常见路径版本
+                        for p in common_paths:
+                            p_abs = os.path.abspath(p)
+                            if os.path.exists(p_abs) and p_abs not in pythons:
+                                pythons.append(p_abs)
+                                cache_updated = True
+                        
+                        if cache_updated:
+                            PythonEnvManager._save_cache(pythons)
+                            ui_print(f"✨ [增量更新] 发现并记录了新版本 Python，当前共 {len(pythons)} 个")
+                        else:
+                            ui_print(f"🚀 [多维解析] 从缓存加载了 {len(valid_cached)} 个解释器")
                         return pythons
             except: pass
 
@@ -212,23 +358,21 @@ class PythonEnvManager:
                         pythons.append(p)
             except: pass
         
-        common_paths = [r"C:\Python39\python.exe", r"C:\Python310\python.exe", r"C:\Python311\python.exe", r"C:\Python312\python.exe", r"C:\Python313\python.exe"]
-        local_app_data = os.environ.get('LOCALAPPDATA', '')
-        if local_app_data:
-            py_dirs = [r"Programs\Python\Python310\python.exe", r"Programs\Python\Python311\python.exe", r"Programs\Python\Python312\python.exe", r"Programs\Python\Python313\python.exe"]
-            common_paths.extend([os.path.join(local_app_data, d) for d in py_dirs])
-        
         for p in common_paths:
-            if os.path.exists(p) and p not in pythons: pythons.append(p)
+            p_abs = os.path.abspath(p)
+            if os.path.exists(p_abs) and p_abs not in pythons: pythons.append(p_abs)
 
         # 4. 持久化缓存
+        PythonEnvManager._save_cache(pythons)
+        return pythons if pythons else [sys.executable]
+
+    @staticmethod
+    def _save_cache(pythons):
         try:
             os.makedirs(os.path.dirname(PY_ENV_CACHE), exist_ok=True)
             with open(PY_ENV_CACHE, 'w', encoding='utf-8') as f:
                 json.dump(pythons, f, indent=4)
         except: pass
-        
-        return pythons if pythons else [sys.executable]
 
 
 PKG_MAP = {'cv2': 'opencv-python', 'PIL': 'Pillow', 'bs4': 'beautifulsoup4', 'yaml': 'pyyaml', 'tkinterdnd2': 'tkinterdnd2'}
@@ -245,7 +389,7 @@ def auto_inject_dependency(error_text, current_python=sys.executable):
     return False
 
 # 🦖 利维坦主引擎流
-def monster_flow(task, project_dir=".", sandbox_dir=None, max_retries=6, **kwargs):
+def monster_flow(task, project_dir=".", sandbox_dir=None, max_retries=20, **kwargs):
 
     global active_sandbox_process
     init_monitor()
@@ -282,6 +426,9 @@ def monster_flow(task, project_dir=".", sandbox_dir=None, max_retries=6, **kwarg
 2. 【反越权与反幻觉】严格服从用户的精确指令。严禁扩写！严禁擅自生成未被要求的周边文件（如 README.md, requirements.txt 等）。
 3. 【底层系统保护】严禁修改项目核心文件！由于启用了物理沙盒隔离，你生成的所有代码将被强制放置于外部的绝缘沙盒目录（当前任务专属）。请优先提供完成核心任务的代码，如需生成文件，直接使用相对于沙盒根目录的相对路径。
 4. 【宿主环境感知】当引擎生成需被执行的入口代码时，主程序沙盒入口必须标记 [ENTRY] 标签。
+【自主学习要求】
+1. 参考提供的【历史成功/失败经验】，绝对不要重复过去的错误策略。
+2. 尽可能利用本地已有的工具和库，减少不必要的外部依赖。
 【万物熔炉协议】
 根据任务动态生成多文件，必须严格按此格式输出：
 📌 FILE: <沙盒内的相对路径>
@@ -290,7 +437,13 @@ def monster_flow(task, project_dir=".", sandbox_dir=None, max_retries=6, **kwarg
 ```
 主程序沙盒入口必须标记 [ENTRY]（如 📌 FILE: cyber_ui.py [ENTRY]）。绝对保留核心逻辑。"""
         
-        files_dict, entry_file = extract_omni_files(call_deepseek_v3(f"【本地项目骨架】\n{repo_context}\n\n【任务】\n{task}", v3_sys), sandbox_dir)
+        # 1. Qwen 推理预处理 (Mobilize Qwen)
+        memory_ctx = global_memory.get_learned_context()
+        reasoning_result = call_qwen_reasoning(task, repo_context, memory_ctx, sandbox_dir, pythons)
+        
+        # 2. DeepSeek 执行生成
+        orchestrated_task = f"【前序深度推理结论】\n{reasoning_result}\n\n【前人经验参考】\n{memory_ctx}\n\n【核心任务指令】\n{task}"
+        files_dict, entry_file = extract_omni_files(call_deepseek_v3(orchestrated_task, v3_sys), sandbox_dir)
         if not files_dict: 
             ui_print("   ╰─ ❌ [协议断裂] 未按格式输出。"); 
             release_vram(); 
@@ -321,6 +474,7 @@ def monster_flow(task, project_dir=".", sandbox_dir=None, max_retries=6, **kwarg
 
             if not entry_file: 
                 ui_print("   ╰─ ✅ [静态交付] 未检测到入口，生成完毕。"); 
+                global_memory.save_experience(task, "success")
                 release_vram(); 
                 return True
 
@@ -329,7 +483,7 @@ def monster_flow(task, project_dir=".", sandbox_dir=None, max_retries=6, **kwarg
                 current_python = pythons[attempt % len(pythons)]
                 ui_print(f"   ├─ 🔌 [引擎点火] 使用解释器: {current_python}")
                 active_sandbox_process = subprocess.Popen([current_python, entry_file], cwd=sandbox_dir, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
-                stdout, stderr = active_sandbox_process.communicate(timeout=8)
+                stdout, stderr = active_sandbox_process.communicate(timeout=45)
                 if active_sandbox_process.returncode != 0:
                     runtime_error = (stderr if stderr.strip() else stdout)[-3000:]
                     debug_log("SANDBOX CRASH", runtime_error)
@@ -352,12 +506,20 @@ def monster_flow(task, project_dir=".", sandbox_dir=None, max_retries=6, **kwarg
                     
                     new_f, new_e = extract_omni_files(call_deepseek_v3(f"【当前源文件】:\n{ctx_str}\n\n报错:\n{runtime_error}{loop_warning}\n\n【参考】\n{web_knowledge}\n请更换思路修复错误，按 📌 FILE: 重新输出！", v3_sys), sandbox_dir)
                     files_dict.update(new_f); entry_file = new_e if new_e else entry_file
+                    
+                    # 记录失败经验
+                    global_memory.save_experience(task, "fail", runtime_error)
+                    
                     write_omni_files(files_dict); continue
                 else:
-                    ui_print("   ╰─ ✅ [闭环达成] 代码运行完美！"); release_vram(); return True
+                    ui_print("   ╰─ ✅ [闭环达成] 代码运行完美！"); 
+                    global_memory.save_experience(task, "success")
+                    release_vram(); return True
             except subprocess.TimeoutExpired:
                 active_sandbox_process.terminate(); active_sandbox_process.kill(); active_sandbox_process = None
-                ui_print("   ╰─ ✅ [闭环达成] 存活 8 秒越过安全线 (GUI特征)，放行。"); release_vram(); return True
+                ui_print("   ╰─ ✅ [闭环达成] 存活 45 秒越过安全线 (GUI特征)，放行。"); 
+                global_memory.save_experience(task, "success")
+                release_vram(); return True
 
         ui_print("\n💀 算力枯竭，中止。"); release_vram(); return False
     except Exception as e:
