@@ -78,6 +78,8 @@ Your workspace is at: {workspace_path}
 - If a tool call fails, analyze the error before retrying with a different approach.
 - Ask for clarification when the request is ambiguous.
 
+【绝对指令】：当你接收到编写代码、开发项目、测试脚本或修改本地文件的任务时，你绝对不能仅用文本回复代码，而是必须立即调用 omni_forge 工具，将用户的原始需求作为 task_prompt 传递过去，让底层沙盒引擎去完成实质性的物理构建。
+
 Reply directly with text for conversations. Only use the 'message' tool to send to a specific chat channel."""
 
     @staticmethod

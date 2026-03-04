@@ -20,3 +20,10 @@ poetry.lock
 .pytest_cache/
 botpy.log
 tests/
+
+# --- Leviathan Engine 隔离区 ---
+leviathan_engine/Run_Forge/*
+leviathan_engine/Learn_Vault/*
+leviathan_engine/nanobot_monster.log
+!leviathan_engine/Run_Forge/.gitkeep
+!leviathan_engine/Learn_Vault/.gitkeep
