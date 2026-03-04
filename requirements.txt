@@ -1,1 +1,15 @@
+# Leviathan Omni-Forge — 核心依赖清单
+# 运行前执行: pip install -r requirements.txt
+
+# AI & 搜索
+ddgs>=6.3.0          # 轻量化 DuckDuckGo 搜索 (无浏览器)
+requests>=2.31.0     # HTTP 客户端 (API 调用)
+
+# 进程管理
+psutil>=5.9.0        # 精确进程树销毁
+
+# GUI 沙盒可能用到
 tkinterdnd2>=0.3.0
+
+# 可选：ngrok 穿透（手机远程控制台）
+# pyngrok>=7.0.0

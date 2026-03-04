@@ -1,0 +1,34 @@
+# 运行时缓存 & 编译产物
+__pycache__/
+*.pyc
+*.pyo
+
+# 动态工作区（含 .gitkeep 保留目录占位符）
+/workspaces/Run_Forge/*
+/workspaces/Learn_Vault/*
+!/workspaces/Run_Forge/.gitkeep
+!/workspaces/Learn_Vault/.gitkeep
+
+# 数据库与持久化队列（运行时生成）
+memory/task_queue.db
+memory/nanobot_memory.db
+
+# 遥测日志
+nanobot_monster.log
+wework_bot.log
+
+# 历史项目沙盒（可选：如需保留注释掉下面一行）
+nanobot_projects/
+
+# IDE 与虚拟环境
+venv/
+.venv/
+.idea/
+.vscode/
+*.egg-info/
+
+# 临时与 OS 文件
+*.log
+Thumbs.db
+.DS_Store
+$$/
