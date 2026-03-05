@@ -1,0 +1,35 @@
+Ollama 的底层（基于 llama.cpp）天然支持将模型的不同神经网络层（Layers）拆分：一部分塞进显卡（GPU），放不下的部分溢出到系统内存（RAM）交由 CPU 计算。
+作为架构师，我为你量身定制了这套**《Leviathan 9B 引擎跨界调优计划 (VRAM-RAM Balancing Plan)》**。我们将分为四个阶段来精准榨干你的硬件性能：
+🗺️ 调优计划蓝图 (The Tuning Plan)
+🔬 阶段一：建立遥测基线 (Telemetry & Baseline)
+在不修改任何代码的情况下，我们需要看看 Ollama 默认的贪婪策略会吃掉你多少显存。
+动作：不要打开你的引擎，直接在终端里裸跑一次。
+Bash
+ollama run qwen3.5:9b-instruct-q3_K_M "写一个贪吃蛇游戏的代码"
+监控：在它吐代码的时候，打开任务管理器的“性能”面板，或者在另一个终端运行 nvidia-smi -l 1。
+记录数据：记下专用 GPU 内存的峰值占用量。如果它顶到了 5.8GB 甚至 6GB 且电脑出现明显卡顿，说明我们需要强行介入削减它的显存分配。
+⚙️ 阶段二：计算黄金分割点 (Parameter Calculation)
+大模型的显存消耗 = 模型权重占用 + 上下文缓存占用 (KV Cache)。
+Qwen3.5 9B 共有 32 层 (Layers)。
+我们需要通过两个核心参数来控制它：
+num_gpu: 强行规定把多少层放进 GPU（剩下的放进系统内存 RAM）。比如设置为 24，剩下的 8 层交由系统内存分担。
+num_ctx: 上下文窗口大小。Qwen 默认支持极长的上下文，但这极其消耗显存。针对 6GB 显卡，我们将它的记忆长度强制锁定在 4096 或 8192 Token（足够处理绝大多数几百行的单文件代码）。
+💉 阶段三：引擎层面的神经注射 (Hardcoding the Engine)
+一旦我们找到了合适的 num_gpu 和 num_ctx，我们要将它硬编码到你的 leviathan_engine/brain_bridge.py 中，接管 Ollama 的默认分配权。
+预定修改方案：
+在你的 robust_api_call 装饰器包裹的 release_vram 或发包 API 处，修改发给 Ollama 的 JSON Payload。
+Python
+# 预备植入的 API 强控逻辑
+payload = {
+    "model": MODEL_QWEN,
+    "messages": msgs,
+    "options": {
+        "num_ctx": 4096,      # 斩断超长上下文，锁定为 4096 Token，省出约 1GB 显存
+        "num_gpu": 24,        # 9B一共32层，放24层在显卡，8层去物理内存
+        "temperature": 0.1
+    }
+}
+🧪 阶段四：实战压力测试 (Stress Testing)
+代码修改完成后，我们将通过官方 nanobot 的微信/命令行入口，直接下发一个包含超长文件读取的指令：
+测试用例：“读取 brain_bridge.py，帮我分析里面 AegisSecurityScanner 的作用。”
+预期结果：引擎在 10 秒内开始平滑输出代码，显存稳定停留在 5.2GB - 5.5GB 之间，Windows 宿主系统 UI 依然流畅，任务闭环成功。

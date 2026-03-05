@@ -128,7 +128,10 @@ class AgentLoop:
         self.tools.register(WebFetchTool(proxy=self.web_proxy))
         self.tools.register(MessageTool(send_callback=self.bus.publish_outbound))
         self.tools.register(SpawnTool(manager=self.subagents))
+        
+        # 注册自研沙盒工具
         self.tools.register(OmniForgeTool())
+        
         if self.cron_service:
             self.tools.register(CronTool(self.cron_service))
 
@@ -323,11 +326,30 @@ class AgentLoop:
             except (RuntimeError, BaseExceptionGroup):
                 pass  # MCP SDK cancel scope cleanup is noisy but harmless
             self._mcp_stack = None
+            
+    async def _force_release_local_vram(self):
+        """发送轻量级清理信号释放 Ollama VRAM"""
+        try:
+            process = await asyncio.create_subprocess_exec(
+                "curl", "-s", "-X", "POST", "http://localhost:11434/api/generate",
+                "-d", '{"model": "qwen3.5:4b", "keep_alive": 0}',
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL
+            )
+            # 给它一点时间发出去，不用等太久
+            await asyncio.wait_for(process.communicate(), timeout=2.0)
+        except Exception:
+            pass
 
     def stop(self) -> None:
         """Stop the agent loop."""
         self._running = False
         logger.info("Agent loop stopping")
+        # 抛入后台执行，非阻塞清理显存
+        try:
+            asyncio.create_task(self._force_release_local_vram())
+        except Exception:
+            pass
 
     async def _process_message(
         self,

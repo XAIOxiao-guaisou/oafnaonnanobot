@@ -62,10 +62,15 @@ class OmniForgeTool(Tool):
                 )
             except asyncio.TimeoutError:
                 process.kill()
+                # 跨进程强杀会导致 brain_bridge 的清理钩子失效，这里主动释放显存
+                await self._force_release_vram()
                 return "⚠️ [超时中止] 沙盒引擎自愈循环超过 10 分钟被强制挂起，请检查是否存在死循环。"
 
             stdout_text = stdout.decode('utf-8', errors='replace')
             stderr_text = stderr.decode('utf-8', errors='replace')
+            
+            # 主动兜底释放显存，与 brain_bridge 的清理形成双保险
+            await self._force_release_vram()
 
             if process.returncode == 0:
                 stdout_log = stdout_text[-1500:] if len(stdout_text) > 1500 else stdout_text
@@ -79,4 +84,18 @@ class OmniForgeTool(Tool):
                 )
 
         except Exception as e:
+            await self._force_release_vram()
             return f"🚨 [底层接口断裂] 无法唤醒本地机甲引擎: {str(e)}，请检查引擎路径 {engine_path} 是否正确。"
+            
+    async def _force_release_vram(self):
+        """物理强制释放 Ollama GPU 显存"""
+        try:
+            # 兼容异步执行的轻量级 API 调用卸载
+            await asyncio.create_subprocess_exec(
+                "curl", "-s", "-X", "POST", "http://localhost:11434/api/generate",
+                "-d", '{"model": "qwen3.5:4b", "keep_alive": 0}',
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL
+            )
+        except Exception:
+            pass

@@ -27,3 +27,9 @@ leviathan_engine/Learn_Vault/*
 leviathan_engine/nanobot_monster.log
 !leviathan_engine/Run_Forge/.gitkeep
 !leviathan_engine/Learn_Vault/.gitkeep
+
+# --- Large Files 隔离区 ---
+models/
+nanobot_sandboxes/
+*.safetensors
+*.gguf
